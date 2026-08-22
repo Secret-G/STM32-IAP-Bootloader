@@ -25,8 +25,7 @@ public:
     static constexpr qsizetype FrameCrcSize = 2;
     static constexpr qsizetype FrameFixedSize = 12;
     static constexpr qsizetype ResponseDataSize = 4;
-    static constexpr qsizetype ResponseFrameSize =
-        FrameFixedSize + ResponseDataSize;
+    static constexpr qsizetype ResponseFrameSize = FrameFixedSize + ResponseDataSize;
 
     /*
      * 计算Modbus CRC16。

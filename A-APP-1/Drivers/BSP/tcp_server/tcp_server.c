@@ -8,6 +8,7 @@
 #include <stdio.h>
 
 #define TCP_SERVER_PORT 5000U
+#define TCP_RESET_DELAY_MS 500U
 
 static err_t TcpServer_SendResponse(struct netconn *client,
                                     Boot_CmdTypeDef request_cmd,
@@ -33,10 +34,10 @@ static err_t TcpServer_SendResponse(struct netconn *client,
     return netconn_write(client, response, response_length, NETCONN_COPY);
 }
 
-static err_t TcpServer_ProcessFrame(struct netconn *client,
-                                    uint8_t *frame,
-                                    uint16_t frame_length)
+static err_t TcpServer_ProcessFrame(struct netconn *client, uint8_t *frame, uint16_t frame_length)
 {
+    err_t send_result;
+
     Boot_CmdTypeDef request_cmd;
     Boot_ResultTypeDef result;
     Boot_StartInfoTypeDef start_info;
@@ -60,51 +61,51 @@ static err_t TcpServer_ProcessFrame(struct netconn *client,
 
     switch (request_cmd)
     {
-        case CMD_START_UPDATE:
-            if (Boot_ParseStartFrame(frame, frame_length, &start_info) != 0U)
+    case CMD_START_UPDATE:
+        if (Boot_ParseStartFrame(frame, frame_length, &start_info) != 0U)
+        {
+            result = AppUpdate_HandleStart(&start_info, &response_value);
+            if (result == BOOT_RESULT_OK)
             {
-                result = AppUpdate_HandleStart(&start_info, &response_value);
-                if (result == BOOT_RESULT_OK)
-                {
-                    printf("TCP START: target=%u size=%lu crc=0x%04X version=0x%08lX\r\n",
-                           (unsigned int)start_info.target,
-                           (unsigned long)start_info.image_size,
-                           (unsigned int)start_info.image_crc,
-                           (unsigned long)(uint32_t)start_info.image_version);
-                }
+                printf("TCP START: target=%u size=%lu crc=0x%04X version=0x%08lX\r\n",
+                       (unsigned int)start_info.target,
+                       (unsigned long)start_info.image_size,
+                       (unsigned int)start_info.image_crc,
+                       (unsigned long)(uint32_t)start_info.image_version);
             }
-            break;
+        }
+        break;
 
-        case CMD_DATA_PACKET:
-            if (Boot_ParseDataFrame(frame, frame_length, &data_info) != 0U)
+    case CMD_DATA_PACKET:
+        if (Boot_ParseDataFrame(frame, frame_length, &data_info) != 0U)
+        {
+            result = AppUpdate_HandleData(&data_info, &response_value);
+            if (result == BOOT_RESULT_OK)
             {
-                result = AppUpdate_HandleData(&data_info, &response_value);
-                if (result == BOOT_RESULT_OK)
-                {
-                    printf("TCP DATA: sequence=%lu length=%u\r\n",
-                           (unsigned long)data_info.sequence,
-                           (unsigned int)data_info.data_len);
-                }
+                printf("TCP DATA: sequence=%lu length=%u\r\n",
+                       (unsigned long)data_info.sequence,
+                       (unsigned int)data_info.data_len);
             }
-            break;
+        }
+        break;
 
-        case CMD_END_UPDATE:
-            if (Boot_ParseEndFrame(frame, frame_length, &packet_count) != 0U)
+    case CMD_END_UPDATE:
+        if (Boot_ParseEndFrame(frame, frame_length, &packet_count) != 0U)
+        {
+            result = AppUpdate_HandleEnd(packet_count, &response_value);
+            if (result == BOOT_RESULT_OK)
             {
-                result = AppUpdate_HandleEnd(packet_count, &response_value);
-                if (result == BOOT_RESULT_OK)
-                {
-                    printf("TCP END: packet_count=%lu\r\n",
-                           (unsigned long)packet_count);
-                }
+                printf("TCP END: packet_count=%lu\r\n",
+                       (unsigned long)packet_count);
             }
-            break;
+        }
+        break;
 
-        default:
-            result = BOOT_RESULT_UNKNOWN_CMD;
-            printf("TCP CMD: unsupported=0x%04X\r\n",
-                   (unsigned int)request_cmd);
-            break;
+    default:
+        result = BOOT_RESULT_UNKNOWN_CMD;
+        printf("TCP CMD: unsupported=0x%04X\r\n",
+               (unsigned int)request_cmd);
+        break;
     }
 
     if (result != BOOT_RESULT_OK)
@@ -114,10 +115,25 @@ static err_t TcpServer_ProcessFrame(struct netconn *client,
                (unsigned int)result);
     }
 
-    return TcpServer_SendResponse(client,
-                                  request_cmd,
-                                  result,
-                                  response_value);
+    send_result = TcpServer_SendResponse(client,
+                                         request_cmd,
+                                         result,
+                                         response_value);
+    if (send_result != ERR_OK)
+    {
+        return send_result;
+    }
+
+    if ((request_cmd == CMD_END_UPDATE) &&
+        (result == BOOT_RESULT_OK) && (AppUpdate_GetState() == APP_UPDATE_READY))
+    {
+        printf("TCP UPDATE: reset pending\r\n");
+
+        osDelay(TCP_RESET_DELAY_MS);
+
+        NVIC_SystemReset();
+    }
+    return ERR_OK;
 }
 
 static err_t TcpServer_InputData(struct netconn *client,

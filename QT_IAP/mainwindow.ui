@@ -238,7 +238,7 @@ QStatusBar { color: #475569; background: #eef2f7; }</string>
         <height>176</height>
        </size>
       </property>
-      <layout class="QHBoxLayout" name="horizontalLayoutConnectionArea" stretch="3,4,5">
+      <layout class="QHBoxLayout" name="horizontalLayoutConnectionArea" stretch="5,5,4">
        <property name="spacing">
         <number>12</number>
        </property>
@@ -493,29 +493,6 @@ QStatusBar { color: #475569; background: #eef2f7; }</string>
             </property>
            </widget>
           </item>
-          <item row="0" column="1" colspan="3">
-           <widget class="QLineEdit" name="lineEditBinPath">
-            <property name="readOnly">
-             <bool>true</bool>
-            </property>
-            <property name="placeholderText">
-             <string>请选择链接地址为 0x08020000 的 APP BIN 文件</string>
-            </property>
-           </widget>
-          </item>
-          <item row="0" column="4">
-           <widget class="QPushButton" name="pushButtonBrowseBin">
-            <property name="minimumSize">
-             <size>
-              <width>96</width>
-              <height>36</height>
-             </size>
-            </property>
-            <property name="text">
-             <string>选择文件...</string>
-            </property>
-           </widget>
-          </item>
           <item row="1" column="0">
            <widget class="QLabel" name="labelversion">
             <property name="text">
@@ -555,6 +532,29 @@ QStatusBar { color: #475569; background: #eef2f7; }</string>
            <widget class="QLabel" name="labelFileCrcValue">
             <property name="text">
              <string>0x----</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1" colspan="2">
+           <widget class="QLineEdit" name="lineEditBinPath">
+            <property name="readOnly">
+             <bool>true</bool>
+            </property>
+            <property name="placeholderText">
+             <string>请选择链接地址为 0x08020000 的 APP BIN 文件</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="3" colspan="2">
+           <widget class="QPushButton" name="pushButtonBrowseBin">
+            <property name="minimumSize">
+             <size>
+              <width>96</width>
+              <height>36</height>
+             </size>
+            </property>
+            <property name="text">
+             <string>选择文件</string>
             </property>
            </widget>
           </item>

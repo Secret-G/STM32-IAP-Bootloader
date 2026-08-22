@@ -7,6 +7,7 @@
 #include <QByteArray>
 #include <QTimer>
 #include <QTcpSocket>
+#include "bootprotocol.h"
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -37,6 +38,9 @@ private slots:
 
     /* 显示TCP连接或通信错误。 */
     void onTcpErrorOccurred(QAbstractSocket::SocketError socketError);
+
+    /*tcp收到数据时保存到接收缓存*/
+    void onTcpReadyRead();
 
 
     /*点击“开始升级”。*/
@@ -119,10 +123,21 @@ private:
      * 使用3000ms是因为START过程中
      * STM32可能需要擦除较大的Flash扇区。
      */
-    static constexpr int AckTimeoutMs = 3000;
+    static constexpr int StartAckTimeoutMs = 8000;
+    static constexpr int DataAckTimeoutMs  = 3000;
+    static constexpr int EndAckTimeoutMs   = 5000;
 
     /*一张协议帧最多重发3次。*/
     static constexpr int MaxRetryCount = 3;
+
+    /* 统一处理UART或TCP收到的升级应答*/
+    void processResponse(const BootProtocol::ResponseInfo &response);
+
+    /* 通过当前连接的UART或TCP发送协议帧。 */
+    bool writeUpgradeFrame(const QByteArray &frame);
+
+    /* 根据当前协议命令选择ACK等待时间。 */
+    int ackTimeoutForCommand(quint16 command) const;
 };
 
 

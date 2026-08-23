@@ -13,6 +13,8 @@ MainWindow::MainWindow(QWidget *parent)
     , serialPort(new QSerialPort(this))
     , tcpSocket(new QTcpSocket(this))
     , ackTimer(new QTimer(this))
+    , reconnectTimer(new QTimer(this))
+    , stableConnectionTimer(new QTimer(this))
 {
     ui->setupUi(this);
 
@@ -48,6 +50,16 @@ MainWindow::MainWindow(QWidget *parent)
 
     /*ACK定时器采用单次触发模式。*/
     ackTimer->setSingleShot(true);
+
+    /*重连定时器*/
+    reconnectTimer->setInterval(ReconnectIntervalMs);
+    reconnectTimer->setSingleShot(false);
+    connect(reconnectTimer,&QTimer::timeout,this,&MainWindow::attemptTcpReconnect);
+
+    /*稳定观察定时器*/
+    stableConnectionTimer->setInterval(StableConnectionMs);
+    stableConnectionTimer->setSingleShot(true);
+    connect(stableConnectionTimer,&QTimer::timeout,this,&MainWindow::onStableConnectionTimeout);
 
     /*定时器超时时调用onAckTimeout()。*/
     connect(ackTimer, &QTimer::timeout, this, &MainWindow::onAckTimeout);
@@ -140,9 +152,7 @@ void MainWindow::toggleSerialPort()
             "padding: 5px 13px;"
             "font-weight: 600;");
 
-        /*
-         * 串口关闭后不允许开始升级。
-         */
+        /*串口关闭后不允许开始升级*/
         ui->pushButtonStartUpgrade->setEnabled(false);
 
         ui->plainTextEditLog->appendPlainText(
@@ -151,9 +161,7 @@ void MainWindow::toggleSerialPort()
         return;
     }
 
-    /*
-     * currentData保存的是COM9这样的真实端口名。
-     */
+    /*currentData保存的是COM9这样的真实端口名。*/
     const QString portName = ui->comboBoxPort->currentData().toString();
 
     if (portName.isEmpty())
@@ -164,9 +172,7 @@ void MainWindow::toggleSerialPort()
 
     const qint32 baudRate = ui->comboBoxBaudRate->currentText().toInt();
 
-    /*
-     * 配置为与STM32 USART1一致的115200、8N1。
-     */
+    /*配置为与STM32 USART1一致的115200、8N1*/
     serialPort->setPortName(portName);
     serialPort->setBaudRate(baudRate);
     serialPort->setDataBits(QSerialPort::Data8);
@@ -174,10 +180,7 @@ void MainWindow::toggleSerialPort()
     serialPort->setStopBits(QSerialPort::OneStop);
     serialPort->setFlowControl(QSerialPort::NoFlowControl);
 
-    /*
-     * 需要同时发送协议帧和接收ACK/NACK，
-     * 所以使用ReadWrite方式打开。
-     */
+    /*需要同时发送协议帧和接收ACK/NACK，所以使用ReadWrite方式打开。*/
     if (!serialPort->open(QIODevice::ReadWrite))
     {
         ui->plainTextEditLog->appendPlainText(
@@ -188,10 +191,7 @@ void MainWindow::toggleSerialPort()
         return;
     }
 
-    /*
-     * 打开成功后锁定串口参数，
-     * 防止通信中途修改COM口或波特率。
-     */
+    /*打开成功后锁定串口参数， 防止通信中途修改COM口或波特率*/
     ui->comboBoxPort->setEnabled(false);
     ui->comboBoxBaudRate->setEnabled(false);
     ui->pushButtonRefreshPort->setEnabled(false);
@@ -213,17 +213,13 @@ void MainWindow::toggleSerialPort()
             .arg(portName)
             .arg(baudRate));
 
-    /*
- * 如果已经选择了BIN文件，则允许开始升级。
- */
+    /*如果已经选择了BIN文件，则允许开始升级。*/
     ui->pushButtonStartUpgrade->setEnabled(!firmwareData.isEmpty());
 }
 
 void MainWindow::selectBinFile()
 {
-    /*
-     * 弹出文件选择窗口，只显示BIN文件。
-     */
+    /*弹出文件选择窗口，只显示BIN文件。*/
     const QString filePath = QFileDialog::getOpenFileName(
         this,
         "选择APP固件",
@@ -284,6 +280,16 @@ void MainWindow::selectBinFile()
 /*开始尝试连接*/
 void MainWindow::connectTcp()
 {
+
+    deviceReconnectState = DeviceReconnectState::Idle;
+
+    reconnectTimer->stop();
+    stableConnectionTimer->stop();
+
+    reconnectAttemptCount = 0;
+    reconnectAddress.clear();
+    reconnectPort = 0U;
+
     if(serialPort->isOpen())
     {
         ui->plainTextEditLog->appendPlainText("[TCP] 请先关闭UART连接");
@@ -309,6 +315,8 @@ void MainWindow::connectTcp()
         return;
     }
 
+
+
     /*获取端口*/
     const quint16 port = static_cast<quint16>(ui->spinBoxTcpPort->value());
 
@@ -332,6 +340,8 @@ void MainWindow::connectTcp()
 
     ui->plainTextEditLog->appendPlainText(QString("[TCP] 正在连接 %1:%2").arg(ipText).arg(port));
 
+
+
     /*连接*/
     tcpSocket->connectToHost(address, port);
 
@@ -339,12 +349,21 @@ void MainWindow::connectTcp()
 
 void MainWindow::disconnectTcp()
 {
-    if (tcpSocket->state() ==QAbstractSocket::UnconnectedState)
+    if (tcpSocket->state() == QAbstractSocket::UnconnectedState)
     {
         return;
     }
 
     ui->plainTextEditLog->appendPlainText("[TCP] 正在断开连接");
+
+    deviceReconnectState = DeviceReconnectState::Idle;
+
+    reconnectTimer->stop();
+    stableConnectionTimer->stop();
+
+    reconnectAttemptCount = 0;
+    reconnectAddress.clear();
+    reconnectPort = 0U;
 
     tcpSocket->disconnectFromHost();
 }
@@ -355,12 +374,41 @@ void MainWindow::onTcpConnected()
     const QString peerAddress = tcpSocket->peerAddress().toString();
     const quint16 peerPort = tcpSocket->peerPort();
 
+    if(deviceReconnectState == DeviceReconnectState::Reconnecting)
+    {
+        reconnectTimer->stop();
+
+        deviceReconnectState = DeviceReconnectState::Stabilizing;
+
+        ui->pushButtonTcpConnect->setEnabled(false);
+        ui->pushButtonTcpDisconnect->setEnabled(false);
+        ui->pushButtonStartUpgrade->setEnabled(false);
+
+        ui->labelConnectionStatus->setText("● 设备已上线，正在确认稳定运行");
+
+        ui->labelConnectionStatus->setStyleSheet(
+            "color: #92400e;"
+            "background: #fef3c7;"
+            "border-radius: 13px;"
+            "padding: 5px 13px;"
+            "font-weight: 600;");
+
+        ui->plainTextEditLog->appendPlainText(
+            QString("[自动重连] 已连接 %1:%2，"
+                    "开始%3秒稳定观察")
+                .arg(peerAddress)
+                .arg(peerPort)
+                .arg(StableConnectionMs / 1000));
+
+        stableConnectionTimer->start();
+        return;
+
+    }
+
     ui->pushButtonTcpConnect->setEnabled(false);
     ui->pushButtonTcpDisconnect->setEnabled(true);
 
-    /*
-     * 当前只允许一个升级通道，TCP连接后锁定UART。
-     */
+    /*当前只允许一个升级通道，TCP连接后锁定UART*/
     ui->comboBoxPort->setEnabled(false);
     ui->comboBoxBaudRate->setEnabled(false);
     ui->pushButtonRefreshPort->setEnabled(false);
@@ -386,6 +434,44 @@ void MainWindow::onTcpConnected()
 void MainWindow::onTcpDisconnected()
 {
     tcpResponseBuffer.clear();
+
+    if((deviceReconnectState == DeviceReconnectState::WaitingForDisconnect) ||
+        deviceReconnectState == DeviceReconnectState::Stabilizing)
+    {
+        stableConnectionTimer->stop();
+        deviceReconnectState = DeviceReconnectState::Reconnecting;
+
+        reconnectAttemptCount = 0;
+
+        ui->pushButtonTcpConnect->setEnabled(false);
+        ui->pushButtonTcpDisconnect->setEnabled(false);
+        ui->pushButtonStartUpgrade->setEnabled(false);
+
+        ui->labelConnectionStatus->setText("● 设备正在重启，等待重新上线");
+
+        ui->labelConnectionStatus->setStyleSheet(
+            "color: #92400e;"
+            "background: #fef3c7;"
+            "border-radius: 13px;"
+            "padding: 5px 13px;"
+            "font-weight: 600;");
+
+        ui->plainTextEditLog->appendPlainText("[设备重启] TCP连接已断开，开始自动重连");
+
+        /*启用重新连接定时器*/
+        reconnectTimer->start();
+        return;
+    }
+
+    if(deviceReconnectState == DeviceReconnectState ::Reconnecting)
+    {
+        if (!reconnectTimer->isActive())
+        {
+            reconnectTimer->start();
+        }
+
+        return;
+    }
 
     ui->lineEditTcpIp->setEnabled(true);
     ui->spinBoxTcpPort->setEnabled(true);
@@ -418,6 +504,46 @@ void MainWindow::onTcpDisconnected()
 void MainWindow::onTcpErrorOccurred(QAbstractSocket::SocketError socketError)
 {
     Q_UNUSED(socketError);
+
+    if(deviceReconnectState != DeviceReconnectState::Idle)
+    {
+        if((deviceReconnectState == DeviceReconnectState::WaitingForDisconnect) ||
+           (deviceReconnectState == DeviceReconnectState::Stabilizing))
+        {
+            stableConnectionTimer->stop();
+            deviceReconnectState = DeviceReconnectState::Reconnecting;
+        }
+
+        if (!reconnectTimer->isActive())
+        {
+            reconnectTimer->start();
+        }
+
+        ui->lineEditTcpIp->setEnabled(false);
+        ui->spinBoxTcpPort->setEnabled(false);
+        ui->pushButtonTcpConnect->setEnabled(false);
+        ui->pushButtonTcpDisconnect->setEnabled(false);
+        ui->pushButtonStartUpgrade->setEnabled(false);
+
+        ui->labelConnectionStatus->setText(
+            QString("● 等待设备上线 %1/%2")
+                .arg(reconnectAttemptCount)
+                .arg(MaxReconnectAttempts));
+
+        ui->labelConnectionStatus->setStyleSheet(
+            "color: #92400e;"
+            "background: #fef3c7;"
+            "border-radius: 13px;"
+            "padding: 5px 13px;"
+            "font-weight: 600;");
+
+        ui->plainTextEditLog->appendPlainText(
+            QString("[自动重连] 第%1次暂未连接：%2")
+                .arg(reconnectAttemptCount)
+                .arg(tcpSocket->errorString()));
+
+        return;
+    }
 
     ui->plainTextEditLog->appendPlainText(QString("[TCP] 错误：%1").arg(tcpSocket->errorString()));
 
@@ -647,8 +773,7 @@ void MainWindow::sendStartFrame()
 
 void MainWindow::onSerialReadyRead()
 {
-    /* 读取本次已经到达的所有字节，
-     * 追加到原有缓存末尾。*/
+    /* 读取本次已经到达的所有字节，追加到原有缓存末尾。*/
     responseBuffer.append(serialPort->readAll());
 
     while (!responseBuffer.isEmpty())
@@ -658,10 +783,7 @@ void MainWindow::onSerialReadyRead()
 
         if (sofIndex < 0)
         {
-            /*
-             * 缓存末尾的0xAA可能是跨两次readyRead的帧头第一字节，
-             * 其他无法组成SOF的字节都可以安全丢弃。
-             */
+            /*缓存末尾的0xAA可能是跨两次readyRead的帧头第一字节，其他无法组成SOF的字节都可以安全丢弃*/
             if (static_cast<quint8>(responseBuffer.back()) == BootProtocol::SofByte0)
             {
                 responseBuffer = responseBuffer.right(1);
@@ -692,22 +814,14 @@ void MainWindow::onSerialReadyRead()
         /* 检查长度、ACK/NACK命令和CRC。*/
         if (!BootProtocol::parseResponse(frame,response))
         {
-            ui->plainTextEditLog->appendPlainText("[接收] 应答帧错误：" +
-                                                  QString::fromLatin1(frame.toHex(' ').toUpper()));
+            ui->plainTextEditLog->appendPlainText("[接收] 应答帧错误：" + QString::fromLatin1(frame.toHex(' ').toUpper()));
 
-            /*
-             * 这一组SOF后面的应答内容非法。
-             * 只移除当前帧头的第一字节，
-             * 下一轮会继续寻找后续AA 55。
-             */
+            /*这一组SOF后面的应答内容非法。 只移除当前帧头的第一字节，下一轮会继续寻找后续AA 55。*/
             responseBuffer.remove(0, 1);
             continue;
         }
 
-        /*
-         * 成功解析一张应答后，
-         * 从缓存中移除完整16字节。
-         */
+        /*成功解析一张应答后， 从缓存中移除完整16字节。*/
         responseBuffer.remove(0, BootProtocol::ResponseFrameSize);
 
         ui->plainTextEditLog->appendPlainText("[接收] " + QString::fromLatin1(frame.toHex(' ').toUpper()));
@@ -975,8 +1089,177 @@ void MainWindow::onAckTimeout()
     ackTimer->start(ackTimeoutForCommand(pendingCommand));
 }
 
+void MainWindow::attemptTcpReconnect()
+{
+    /*判断是否为重新连接的状态*/
+    if(deviceReconnectState != DeviceReconnectState::Reconnecting)
+    {
+        reconnectTimer->stop();
+        return;
+    }
+
+    QHostAddress address;
+
+    if(!address.setAddress(reconnectAddress) || reconnectPort == 0)
+    {
+        reconnectTimer->stop();
+        deviceReconnectState = DeviceReconnectState::Idle;
+
+        stableConnectionTimer->stop();
+
+        reconnectAddress.clear();
+        reconnectPort = 0U;
+        reconnectAttemptCount = 0;
+
+        ui->labelConnectionStatus->setText("● 自动重连参数错误");
+        ui->plainTextEditLog->appendPlainText("[重连失败] 保存的IP地址或端口无效");
+        return;
+    }
+
+    if (tcpSocket->state() != QAbstractSocket::UnconnectedState)
+    {
+        return;
+    }
+
+    /*判断重试次数*/
+    if(reconnectAttemptCount >= MaxReconnectAttempts)
+    {
+        /*清除后续工作*/
+        const int failedAttmpts = reconnectAttemptCount;
+
+        reconnectTimer->stop();
+        stableConnectionTimer->stop();
+
+        deviceReconnectState = DeviceReconnectState::Idle;
+
+        reconnectAddress.clear();
+        reconnectPort = 0;
+        reconnectAttemptCount = 0;
+
+        // 自动重连结束，恢复手动操作
+        ui->lineEditTcpIp->setEnabled(true);
+        ui->spinBoxTcpPort->setEnabled(true);
+        ui->pushButtonTcpConnect->setEnabled(true);
+        ui->pushButtonTcpDisconnect->setEnabled(false);
+
+        ui->comboBoxPort->setEnabled(true);
+        ui->comboBoxBaudRate->setEnabled(true);
+        ui->pushButtonRefreshPort->setEnabled(true);
+
+        const bool hasSerialPort = !ui->comboBoxPort->currentData().toString().isEmpty();
+
+        ui->pushButtonOpenSerial->setEnabled(hasSerialPort);
+
+        ui->pushButtonStartUpgrade->setEnabled(false);
+
+        ui->labelConnectionStatus->setText("● 设备连接超时");
+        ui->plainTextEditLog->appendPlainText(
+            QString("[重连失败] 已尝试%1次，"
+                    "仍未发现设备，请检查设备和网络")
+                .arg(failedAttmpts));
+        return;
+    }
+
+    reconnectAttemptCount++;
+
+    ui->labelConnectionStatus->setText(
+        QString("● 正在等待设备上线 %1/%2")
+            .arg(reconnectAttemptCount)
+            .arg(MaxReconnectAttempts));
+
+    ui->plainTextEditLog->appendPlainText(
+        QString("[自动重连] 第%1/%2次连接 %3:%4")
+            .arg(reconnectAttemptCount)
+            .arg(MaxReconnectAttempts)
+            .arg(reconnectAddress)
+            .arg(reconnectPort));
+
+
+
+    tcpSocket->connectToHost(address,reconnectPort);
+}
+
+void MainWindow::onStableConnectionTimeout()
+{
+    if (deviceReconnectState != DeviceReconnectState::Stabilizing)
+    {
+        return;
+    }
+
+    if(tcpSocket->state() != QAbstractSocket::ConnectedState)
+    {
+        deviceReconnectState = DeviceReconnectState::Reconnecting;
+
+        if (!reconnectTimer->isActive())
+        {
+            reconnectTimer->start();
+        }
+
+        return;
+    }
+
+    deviceReconnectState = DeviceReconnectState::Idle;
+
+    reconnectTimer->stop();
+    reconnectAttemptCount = 0;
+
+    reconnectAddress.clear();
+    reconnectPort = 0U;
+
+    ui->pushButtonTcpConnect->setEnabled(false);
+    ui->pushButtonTcpDisconnect->setEnabled(true);
+
+    ui->pushButtonStartUpgrade->setEnabled(!firmwareData.isEmpty());
+
+    ui->labelConnectionStatus->setText("● 设备升级完成并稳定在线");
+
+    ui->labelConnectionStatus->setStyleSheet(
+        "color: #166534;"
+        "background: #dcfce7;"
+        "border-radius: 13px;"
+        "padding: 5px 13px;"
+        "font-weight: 600;");
+
+    ui->plainTextEditLog->appendPlainText("[设备上线] TCP持续稳定连接，""设备升级重启流程完成");
+    ui->labelUpgradeStatusValue->setText("固件升级成功，设备已稳定在线");
+
+    ui->progressBarUpgrade->setFormat( "%p% · 升级完成");
+}
+
 void MainWindow::processResponse(const BootProtocol::ResponseInfo &response)
 {
+
+    if(pendingCommand == 0U)
+    {
+        ui->plainTextEditLog->appendPlainText(
+            QString("[应答忽略] 当前没有等待请求，"
+                    "收到原命令=0x%1")
+                .arg(QString::number(
+                         response.requestCommand, 16)
+                         .rightJustified(4, '0')
+                         .toUpper()));
+
+        return;
+    }
+
+    if (response.requestCommand != pendingCommand)
+    {
+        ui->plainTextEditLog->appendPlainText(
+            QString("[应答忽略] 过期应答："
+                    "当前等待=0x%1，收到=0x%2")
+                .arg(QString::number(
+                         pendingCommand, 16)
+                         .rightJustified(4, '0')
+                         .toUpper())
+                .arg(QString::number(
+                         response.requestCommand, 16)
+                         .rightJustified(4, '0')
+                         .toUpper()));
+
+        return;
+    }
+
+
     /* 判断ACK还是NACK。*/
     if (response.responseCommand == BootProtocol::CmdAck)
     {
@@ -1022,11 +1305,25 @@ void MainWindow::processResponse(const BootProtocol::ResponseInfo &response)
         else if ((response.requestCommand == BootProtocol::CmdDataPacket) &&
                  (response.result         == BootProtocol::ResultOk))
         {
-            if(response.value != currentPacketSequence)
+            if (response.value < currentPacketSequence)
             {
-                ui->labelUpgradeStatusValue->setText("DATA应答序号错误");
                 ui->plainTextEditLog->appendPlainText(
-                    QString("[升级] DATA应答序号错误：""期望%1，实际%2").arg(currentPacketSequence).arg(response.value));
+                    QString("[应答忽略] 重复DATA ACK："
+                            "当前等待=%1，收到旧序号=%2")
+                        .arg(currentPacketSequence)
+                        .arg(response.value));
+
+                return;
+            }
+
+            if (response.value > currentPacketSequence)
+            {
+                ui->plainTextEditLog->appendPlainText(
+                    QString("[应答忽略] DATA ACK序号超前："
+                            "当前等待=%1，收到=%2")
+                        .arg(currentPacketSequence)
+                        .arg(response.value));
+
                 return;
             }
 
@@ -1106,16 +1403,36 @@ void MainWindow::processResponse(const BootProtocol::ResponseInfo &response)
             pendingFrame.clear();
             pendingCommand = 0U;
             retryCount = 0;
-            /*
-                 * END成功只表示：
-                 *
-                 * 1. 固件已经完整写入备份槽位；
-                 * 2. STM32已经完成整个镜像CRC校验；
-                 * 3. Flag已经记录pending_slot。
-                 *
-                 * 新固件此时还没有安装到Run区。
-                 */
-            ui->labelUpgradeStatusValue->setText("固件接收成功，等待设备复位安装");
+
+            /**/
+            if(tcpSocket->state() == QAbstractSocket::ConnectedState)
+            {
+                /*备份ip地址和端口*/
+                reconnectAddress = ui->lineEditTcpIp->text().trimmed();
+                reconnectPort = static_cast<quint16>(ui->spinBoxTcpPort->value());
+
+                /*重置重试计数*/
+                reconnectAttemptCount = 0;
+
+                /*关闭相关定时器*/
+                reconnectTimer->stop();
+                stableConnectionTimer->stop();
+
+                /**/
+                deviceReconnectState = DeviceReconnectState::WaitingForDisconnect;
+
+                ui->labelConnectionStatus->setText("● 升级完成，等待设备重启");
+
+                ui->plainTextEditLog->appendPlainText(
+                    QString("[设备重启] 已保存重连目标 %1:%2，"
+                            "等待设备断开")
+                        .arg(reconnectAddress)
+                        .arg(reconnectPort));
+
+            }
+
+            /*END成功*/
+            ui->labelUpgradeStatusValue->setText("固件接收成功，设备将自动复位安装");
 
             ui->labelPacketProgressValue->setText(
                 QString("%1 / %2")
@@ -1123,7 +1440,7 @@ void MainWindow::processResponse(const BootProtocol::ResponseInfo &response)
                     .arg(totalPacketCount));
 
             ui->progressBarUpgrade->setValue(100);
-            ui->progressBarUpgrade->setFormat( "%p% · 等待设备安装");
+            ui->progressBarUpgrade->setFormat( "%p% · 等待设备自动安装");
 
             ui->plainTextEditLog->appendPlainText(
                 QString(
@@ -1132,7 +1449,7 @@ void MainWindow::processResponse(const BootProtocol::ResponseInfo &response)
                     .arg(totalPacketCount)
                     .arg(firmwareData.size()));
 
-            ui->plainTextEditLog->appendPlainText("[升级] STM32已记录待安装固件，""请复位设备完成安装");
+            ui->plainTextEditLog->appendPlainText("[升级] STM32将自动复位并安装固件");
 
             /*当前固件还没有安装，不允许在同一次Bootloader会话中再次升级*/
             ui->pushButtonStartUpgrade->setEnabled(false);

@@ -42,7 +42,6 @@ private slots:
     /*tcp收到数据时保存到接收缓存*/
     void onTcpReadyRead();
 
-
     /*点击“开始升级”。*/
     void startUpgrade();
 
@@ -60,6 +59,12 @@ private slots:
 
     /*等待STM32应答超时时调用。*/
     void onAckTimeout();
+
+    /* 定时尝试重新连接升级设备。 */
+    void attemptTcpReconnect();
+
+    /* TCP持续稳定连接后结束重连流程。 */
+    void onStableConnectionTimeout();
 
 private:
     Ui::MainWindow *ui;
@@ -84,45 +89,45 @@ private:
     /*整个BIN需要发送的DATA总包数。*/
     quint32 totalPacketCount = 0U;
 
-    /*
-     * ACK等待定时器。
-     * 每次发送START、DATA或者END后启动；
-     * 收到正确ACK/NACK后停止。
-     */
+    /*ACK等待定时器，每次发送START、DATA或者END后启动，收到正确ACK/NACK后停止。*/
     QTimer *ackTimer;
 
-    /*
-     * 保存当前正在等待应答的完整协议帧。
-     *
-     * 超时以后直接重新发送这一张帧，
-     * 保证重发内容与第一次完全相同。
-     */
+    /*网络连接状态*/
+    enum class DeviceReconnectState
+    {
+        Idle,
+        WaitingForDisconnect,
+        Reconnecting,
+        Stabilizing
+    };
+
+    DeviceReconnectState deviceReconnectState = DeviceReconnectState::Idle;
+
+    /*重连定时器*/
+    QTimer *reconnectTimer = nullptr;
+
+    /*稳定观察定时器*/
+    QTimer *stableConnectionTimer = nullptr;
+
+    int reconnectAttemptCount = 0;
+
+    QString reconnectAddress;
+    quint16 reconnectPort = 0U;
+
+    static constexpr int ReconnectIntervalMs = 1000;
+    static constexpr int StableConnectionMs = 5000;
+    static constexpr int MaxReconnectAttempts = 30;
+
+    /*保存当前正在等待应答的完整协议帧，超时以后直接重新发送这一张帧，保证重发内容与第一次完全相同*/
     QByteArray pendingFrame;
 
-    /*
-     * 当前等待应答的原始请求命令。
-     *
-     * 例如：
-     * 0x0002 = START
-     * 0x0003 = DATA
-     * 0x0004 = END
-     */
+    /*当前等待应答的原始请求命令。*/
     quint16 pendingCommand = 0U;
 
-    /*
-     * 当前协议帧已经重发的次数。
-     *
-     * 第一次正常发送不算重发，
-     * 第一次超时后重新发送才变成1。
-     */
+    /*当前协议帧已经重发的次数。*/
     int retryCount = 0;
 
-    /*
-     * 等待ACK的最长时间，单位毫秒。
-     *
-     * 使用3000ms是因为START过程中
-     * STM32可能需要擦除较大的Flash扇区。
-     */
+    /*等待ACK的最长时间，单位毫秒。*/
     static constexpr int StartAckTimeoutMs = 8000;
     static constexpr int DataAckTimeoutMs  = 3000;
     static constexpr int EndAckTimeoutMs   = 5000;

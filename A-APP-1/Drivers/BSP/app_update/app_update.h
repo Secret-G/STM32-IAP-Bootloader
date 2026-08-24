@@ -31,6 +31,7 @@ Boot_ResultTypeDef AppUpdate_HandleEnd(
     uint32_t *response_value);
 
 AppUpdate_StateTypeDef AppUpdate_GetState(void);
+		
 
 #ifdef __cplusplus
 }

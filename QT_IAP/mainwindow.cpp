@@ -435,6 +435,42 @@ void MainWindow::onTcpDisconnected()
 {
     tcpResponseBuffer.clear();
 
+    const bool upgradeTransferInterrupted =
+        (deviceReconnectState == DeviceReconnectState::Idle) &&
+        ((pendingCommand == static_cast<quint16>(BootProtocol::CmdStartUpdate)) ||
+         (pendingCommand == static_cast<quint16>(BootProtocol::CmdDataPacket)));
+
+
+    if (upgradeTransferInterrupted)
+    {
+        ackTimer->stop();
+
+        pendingFrame.clear();
+        pendingCommand = 0U;
+        retryCount = 0;
+
+        currentPacketSequence = 0U;
+
+        ui->progressBarUpgrade->setValue(0);
+        ui->progressBarUpgrade->setFormat(
+            QStringLiteral("%p% · 升级已中断"));
+
+        ui->labelUpgradeStatusValue->setText(
+            QStringLiteral("网络连接中断，请重新连接后从头升级"));
+
+        ui->labelPacketProgressValue->setText(
+            QStringLiteral("0 / %1").arg(totalPacketCount));
+
+        ui->labelLastResponseValue->setText(
+            QStringLiteral("--"));
+
+        ui->pushButtonBrowseBin->setEnabled(true);
+
+        ui->plainTextEditLog->appendPlainText(
+            QStringLiteral(
+                "[升级中断] TCP连接已断开，"
+                "本次升级进度已清除，请重新连接后从START开始"));
+    }
     if((deviceReconnectState == DeviceReconnectState::WaitingForDisconnect) ||
         deviceReconnectState == DeviceReconnectState::Stabilizing)
     {

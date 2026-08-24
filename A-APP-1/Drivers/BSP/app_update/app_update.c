@@ -135,10 +135,15 @@ void AppUpdate_Init(void)
 
 void AppUpdate_Abort(void)
 {
-    /* 当前阶段没有写Flash，断开连接时只需丢弃本次会话状态。 */
+    if ((app_update_context.state != APP_UPDATE_RECEIVING) &&
+        (app_update_context.state != APP_UPDATE_ERROR))
+    {
+        return;
+    }
+
+    /* 半包镜像保持无效，只清理本次RAM会话。 */
     AppUpdate_ResetContext();
 }
-
 Boot_ResultTypeDef AppUpdate_HandleStart(const Boot_StartInfoTypeDef *start_info,uint32_t *response_value)
 {
     Boot_StartInfoTypeDef selected_image;

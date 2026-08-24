@@ -232,7 +232,6 @@ void TcpServerTask(void *argument)
         }
 
         printf("TCP: client connected\r\n");
-        AppUpdate_Init();
         Boot_RxInit(&rx_context);
         rx_buffer = NULL;
 
@@ -276,9 +275,14 @@ void TcpServerTask(void *argument)
             rx_buffer = NULL;
         }
 
+				if ((AppUpdate_GetState() == APP_UPDATE_RECEIVING) ||
+						(AppUpdate_GetState() == APP_UPDATE_ERROR))
+				{
+						AppUpdate_Abort();
+						printf("TCP UPDATE: session aborted\r\n");
+				}
         netconn_close(client);
         netconn_delete(client);
-        AppUpdate_Abort();
         printf("TCP: client disconnected\r\n");
     }
 }

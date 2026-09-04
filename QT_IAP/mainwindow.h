@@ -25,6 +25,7 @@ public:
 
 private slots:
     void refreshSerialPorts();
+
     void toggleSerialPort();
     void selectBinFile();
 
